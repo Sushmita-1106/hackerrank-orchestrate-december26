@@ -27,22 +27,25 @@ def _check_operator(value: float, operator: str, limit: float) -> bool:
 def _compute_effective_cap(
     scope: dict[str, Any],
     ad_limits: list[dict[str, Any]],
-) -> float | None:
-    """Compute the available spend cap from scope eligibility, scope cap, and ad limits."""
+) -> tuple[float | None, int | None]:
+    """Compute the USD spend cap and separate remaining_capacity from scope and ad limits."""
     if not scope.get("eligible"):
-        return 0.0
+        return 0.0, 0
 
     caps: list[float] = []
     if scope.get("max_spend_usd") is not None:
         caps.append(float(scope["max_spend_usd"]))
 
+    capacities: list[int] = []
     for lim in ad_limits:
         if lim.get("max_spend_usd") is not None:
             caps.append(float(lim["max_spend_usd"]))
         if lim.get("remaining_capacity") is not None:
-            caps.append(float(lim["remaining_capacity"]))
+            capacities.append(int(lim["remaining_capacity"]))
 
-    return min(caps) if caps else None
+    usd_cap = min(caps) if caps else None
+    rem_cap = min(capacities) if capacities else None
+    return usd_cap, rem_cap
 
 
 def compute_case_metrics(evidence: dict[str, Any]) -> list[dict[str, Any]]:
@@ -97,6 +100,14 @@ def compute_case_metrics(evidence: dict[str, Any]) -> list[dict[str, Any]]:
         if objective == "max_confirmed_outcomes":
             primary_val = qualifying_outcomes
             primary_unit = "count"
+        elif objective == "net_value":
+            primary_unit = "USD"
+            if out_status == "confirmed" and qualifying_outcomes is not None:
+                outcome_val = float(req["outcome_value_usd"])
+                incentive_cost = float(req["incentive_cost_usd"]) if req.get("incentive_cost_usd") else 0.0
+                primary_val = round(qualifying_outcomes * (outcome_val - incentive_cost) - spend_usd, 2)
+            else:
+                primary_val = None
         else:
             primary_unit = "USD"
             if out_status == "confirmed" and qualifying_outcomes and qualifying_outcomes > 0:
@@ -132,9 +143,9 @@ def compute_case_metrics(evidence: dict[str, Any]) -> list[dict[str, Any]]:
                     sec_val = round((int(num) / int(den)) * 100.0, 2)
                     meets_limit = _check_operator(sec_val, sec_operator, sec_limit)
 
-        # 4. Effective spend cap
+        # 4. Effective spend cap & remaining capacity
         ad_lims = limits_by_key.get((scope_id, ad_id), [])
-        effective_cap = _compute_effective_cap(scope, ad_lims)
+        effective_cap, remaining_capacity = _compute_effective_cap(scope, ad_lims)
 
         results.append(
             {
@@ -145,6 +156,7 @@ def compute_case_metrics(evidence: dict[str, Any]) -> list[dict[str, Any]]:
                 "spend_usd": spend_usd,
                 "qualifying_outcomes": qualifying_outcomes,
                 "effective_cap_usd": effective_cap,
+                "remaining_capacity": remaining_capacity,
                 "primary": {
                     "name": objective,
                     "value": primary_val,

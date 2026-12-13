@@ -100,8 +100,8 @@ class DatasetLoader:
             )
             ad_limits = self._query(
                 "ad_limits",
-                f"SELECT * FROM ad_limits WHERE scope_id IN ({placeholders}) AND reported_on <= ?",
-                (*scope_ids, as_of),
+                f"SELECT * FROM ad_limits WHERE scope_id IN ({placeholders}) AND reported_on <= ? AND (effective_on IS NULL OR effective_on <= ?)",
+                (*scope_ids, as_of, as_of),
             )
 
         delivery_ids = [d["delivery_id"] for d in deliveries]
