@@ -56,7 +56,7 @@ def compute_case_metrics(evidence: dict[str, Any]) -> list[dict[str, Any]]:
     success_event = req["success_event"]
     sec_metric_name = req["secondary_metric"]
     sec_operator = req["secondary_operator"]
-    sec_limit = float(req["secondary_limit_pct"])
+    sec_limit = float(req["secondary_limit_pct"]) if req.get("secondary_limit_pct") else None
 
     scopes_by_id = {s["scope_id"]: s for s in evidence["scopes"]}
 
@@ -103,7 +103,7 @@ def compute_case_metrics(evidence: dict[str, Any]) -> list[dict[str, Any]]:
         elif objective == "net_value":
             primary_unit = "USD"
             if out_status == "confirmed" and qualifying_outcomes is not None:
-                outcome_val = float(req["outcome_value_usd"])
+                outcome_val = float(req["outcome_value_usd"]) if req.get("outcome_value_usd") else 0.0
                 incentive_cost = float(req["incentive_cost_usd"]) if req.get("incentive_cost_usd") else 0.0
                 primary_val = round(qualifying_outcomes * (outcome_val - incentive_cost) - spend_usd, 2)
             else:
@@ -141,7 +141,7 @@ def compute_case_metrics(evidence: dict[str, Any]) -> list[dict[str, Any]]:
                 else:
                     sec_status = "confirmed"
                     sec_val = round((int(num) / int(den)) * 100.0, 2)
-                    meets_limit = _check_operator(sec_val, sec_operator, sec_limit)
+                    meets_limit = _check_operator(sec_val, sec_operator, sec_limit) if sec_limit is not None else True
 
         # 4. Effective spend cap & remaining capacity
         ad_lims = limits_by_key.get((scope_id, ad_id), [])
