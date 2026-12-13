@@ -7,8 +7,9 @@
 - **Duplicate case IDs:** 0
 - **Passed cases:** 500
 - **Failed cases:** 0
-- **Cases with non-empty creative_recommendations_json:** 212
-- **Cases with non-empty comparisons_json:** 243
+- **Cases with non-empty creative_recommendations_json:** 120
+- **Creative recommendations:** supported=135, unsupported=0, unverified=6
+- **Cases with non-empty comparisons_json:** 148
 
 ## Per-Case Verdicts
 

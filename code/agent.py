@@ -23,11 +23,13 @@ class UsageTracker:
         input_tokens: int,
         output_tokens: int,
         cost_usd: float | None = None,
+        call_type: str = "text",
     ) -> None:
         self.calls.append(
             {
                 "model": model,
                 "provider": provider,
+                "call_type": call_type,
                 "input_tokens": input_tokens,
                 "output_tokens": output_tokens,
                 "total_tokens": input_tokens + output_tokens,
@@ -39,6 +41,19 @@ class UsageTracker:
         self.fallbacks.append({"case_id": case_id, "reason": reason})
 
     def summary(self) -> dict[str, Any]:
+        by_type: dict[str, dict[str, Any]] = {}
+        for ctype in ("text", "image", "video"):
+            subset = [c for c in self.calls if c.get("call_type") == ctype]
+            t_in = sum(c["input_tokens"] for c in subset)
+            t_out = sum(c["output_tokens"] for c in subset)
+            costs = [c["cost_usd"] for c in subset if c["cost_usd"] is not None]
+            by_type[ctype] = {
+                "num_calls": len(subset),
+                "input_tokens": t_in,
+                "output_tokens": t_out,
+                "total_tokens": t_in + t_out,
+                "estimated_cost_usd": round(sum(costs), 6) if costs else "unavailable (pricing not verified)",
+            }
         total_in = sum(c["input_tokens"] for c in self.calls)
         total_out = sum(c["output_tokens"] for c in self.calls)
         costs = [c["cost_usd"] for c in self.calls if c["cost_usd"] is not None]
@@ -49,6 +64,7 @@ class UsageTracker:
             "output_tokens": total_out,
             "total_tokens": total_in + total_out,
             "estimated_cost_usd": total_cost if total_cost is not None else "unavailable (pricing not verified)",
+            "by_type": by_type,
             "fallback_count": len(self.fallbacks),
             "fallbacks": self.fallbacks,
         }
@@ -183,7 +199,7 @@ def _call_llm(
             usage = getattr(resp, "usage_metadata", None)
             in_tok = getattr(usage, "prompt_token_count", 0) or 0
             out_tok = getattr(usage, "candidates_token_count", 0) or 0
-            tracker.record(model=model, provider="google", input_tokens=in_tok, output_tokens=out_tok, cost_usd=None)
+            tracker.record(model=model, provider="google", input_tokens=in_tok, output_tokens=out_tok, cost_usd=None, call_type="text")
 
             parsed = json.loads(resp.text)
             ok, reason = _validate_llm_payload(parsed)

@@ -1,7 +1,21 @@
 """Structured creative, video segment, and A/B test evidence extractor."""
 
+import hashlib
+import json
 import os
 from typing import Any
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+MEDIA_PROMPT_VERSION = "v1"
+MEDIA_CACHE_PATH = os.path.join("code", "media_cache.json")
+MEDIA_PROMPT = (
+    "Inspect this ad creative and provide a concise, factual visual summary covering: "
+    "product placement, scene/opening, visible text, colours, layout, and CTA if visible. "
+    "Do not invent details not visible."
+)
 
 
 def _ms_to_timestamp(ms: int | None) -> str | None:
@@ -100,13 +114,124 @@ def extract_ab_tests(evidence: dict[str, Any]) -> list[dict[str, Any]]:
     return list(grouped.values())
 
 
+def _load_media_cache(cache_path: str = MEDIA_CACHE_PATH) -> dict[str, str]:
+    if os.path.exists(cache_path):
+        try:
+            with open(cache_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+        except Exception:
+            pass
+    return {}
+
+
+def _save_media_cache(cache: dict[str, str], cache_path: str = MEDIA_CACHE_PATH) -> None:
+    os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+    with open(cache_path, "w", encoding="utf-8") as f:
+        json.dump(cache, f, ensure_ascii=False, indent=2)
+
+
+def inspect_media_file(
+    media_path: str | None,
+    dataset_dir: str = "dataset",
+    cache_path: str = MEDIA_CACHE_PATH,
+    model: str = "gemini-3.5-flash-lite",
+    tracker: Any = None,
+) -> tuple[str | None, str]:
+    """Inspect a local JPG or MP4 file using Gemini with persistent SHA256+model+prompt caching."""
+    if not media_path:
+        return None, "missing"
+    full_path = os.path.join(dataset_dir, media_path)
+    if not os.path.exists(full_path):
+        return None, "missing"
+
+    ext = os.path.splitext(media_path)[1].lower()
+    mime_map = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".mp4": "video/mp4"}
+    mime_type = mime_map.get(ext)
+    if not mime_type:
+        return None, "unsupported"
+
+    with open(full_path, "rb") as f:
+        data = f.read()
+
+    file_hash = hashlib.sha256(data).hexdigest()
+    cache_key = f"{file_hash}:{model}:{MEDIA_PROMPT_VERSION}"
+    cache = _load_media_cache(cache_path)
+    if cache_key in cache:
+        return cache[cache_key], "cached"
+
+    api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+    if not api_key:
+        return None, "skipped_no_key"
+
+    try:
+        from google import genai  # type: ignore
+        from google.genai import types  # type: ignore
+
+        client = genai.Client(api_key=api_key)
+        resp = client.models.generate_content(
+            model=model,
+            contents=[types.Part.from_bytes(data=data, mime_type=mime_type), MEDIA_PROMPT],
+        )
+        summary = (resp.text or "").strip()
+        if tracker is not None:
+            u = getattr(resp, "usage_metadata", None)
+            ctype = "image" if mime_type.startswith("image/") else "video"
+            tracker.record(
+                model=model,
+                provider="google",
+                input_tokens=getattr(u, "prompt_token_count", 0) or 0,
+                output_tokens=getattr(u, "candidates_token_count", 0) or 0,
+                cost_usd=None,
+                call_type=ctype,
+            )
+        if summary:
+            cache[cache_key] = summary
+            _save_media_cache(cache, cache_path)
+            return summary, "inspected"
+        return None, "failed"
+    except Exception:
+        return None, "failed"
+
+
+def should_inspect_media(evidence: dict[str, Any], metrics: list[dict[str, Any]] | None = None) -> bool:
+    """Decide whether visual media inspection can influence this request's decision."""
+    if evidence.get("video_segment_metrics") or evidence.get("ab_tests"):
+        return True
+    if metrics:
+        eligible_ads = {m["ad_variant_id"] for m in metrics if m.get("eligible")}
+        if len(eligible_ads) >= 2:
+            return True
+    q = (evidence.get("request", {}).get("question") or "").lower()
+    creative_cues = ("creative", "video", "image", "opening", "timestamp", "copy", "cta", "visual", "test", "ad")
+    return any(cue in q for cue in creative_cues)
+
+
 def build_creative_evidence(
     evidence: dict[str, Any],
     dataset_dir: str = "dataset",
+    metrics: list[dict[str, Any]] | None = None,
+    inspect_media: bool = True,
+    tracker: Any = None,
+    cache_path: str = MEDIA_CACHE_PATH,
 ) -> dict[str, Any]:
-    """Return structured creative, video segment, and A/B test evidence for agent.py."""
+    """Return structured creative, video segment, A/B test, and visual evidence for agent.py."""
+    ads = extract_ad_details(evidence, dataset_dir=dataset_dir)
+    do_inspect = inspect_media and should_inspect_media(evidence, metrics=metrics)
+    for ad in ads:
+        if do_inspect and ad.get("media_exists"):
+            summary, status = inspect_media_file(
+                ad["media_path"], dataset_dir=dataset_dir, cache_path=cache_path, tracker=tracker
+            )
+            ad["visual_summary"] = summary
+            ad["visual_status"] = status
+        else:
+            ad["visual_summary"] = None
+            ad["visual_status"] = "not_needed" if ad.get("media_exists") else "missing"
+
     return {
-        "ads": extract_ad_details(evidence, dataset_dir=dataset_dir),
+        "ads": ads,
         "video_segments": extract_video_segments(evidence),
         "ab_tests": extract_ab_tests(evidence),
     }

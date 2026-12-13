@@ -45,6 +45,9 @@ def evaluate_output(
         failed = 0
         creative_non_empty = 0
         comp_non_empty = 0
+        rec_supported = 0
+        rec_unsupported = 0
+        rec_unverified = 0
 
         for cid, req in req_by_id.items():
             raw = out_by_id.get(cid)
@@ -65,10 +68,32 @@ def evaluate_output(
             ev = loader.get_case_evidence(req)
             errs = parse_errs + validate_case_output(parsed_row, req, ev)
 
-            if isinstance(parsed_row.get("creative_recommendations_json"), list) and parsed_row["creative_recommendations_json"]:
+            creatives = parsed_row.get("creative_recommendations_json")
+            if isinstance(creatives, list) and creatives:
                 creative_non_empty += 1
-            if isinstance(parsed_row.get("comparisons_json"), list) and parsed_row["comparisons_json"]:
+                known_ads = {a.get("ad_id"): a for a in ev.get("ads", [])}
+                has_ab = bool(ev.get("ab_tests"))
+                has_vid = bool(ev.get("video_segment_metrics"))
+                for rec in creatives:
+                    if not isinstance(rec, dict):
+                        continue
+                    ad_ref = rec.get("ad_variant_id")
+                    if ad_ref is not None and ad_ref not in known_ads:
+                        rec_unsupported += 1
+                        errs.append(f"Creative rec references unknown ad_variant_id: {ad_ref}")
+                    elif ad_ref in known_ads or has_ab or has_vid:
+                        rec_supported += 1
+                    else:
+                        rec_unverified += 1
+            comps = parsed_row.get("comparisons_json")
+            if isinstance(comps, list) and comps:
                 comp_non_empty += 1
+                known_ab_ids = {ab.get("comparison_id") for ab in ev.get("ab_tests", []) if ab.get("comparison_id")}
+                for comp in comps:
+                    if isinstance(comp, dict) and comp.get("status") == "analyzed":
+                        ab_id = comp.get("comparison_id")
+                        if ab_id and ab_id not in known_ab_ids:
+                            errs.append(f"Analyzed comparison references unknown comparison_id: {ab_id}")
 
             if errs:
                 failed += 1
@@ -89,6 +114,7 @@ def evaluate_output(
             f"- **Passed cases:** {passed}",
             f"- **Failed cases:** {failed}",
             f"- **Cases with non-empty creative_recommendations_json:** {creative_non_empty}",
+            f"- **Creative recommendations:** supported={rec_supported}, unsupported={rec_unsupported}, unverified={rec_unverified}",
             f"- **Cases with non-empty comparisons_json:** {comp_non_empty}",
             "",
             "## Per-Case Verdicts",
@@ -108,6 +134,9 @@ def evaluate_output(
             "passed": passed,
             "failed": failed,
             "creative_non_empty": creative_non_empty,
+            "rec_supported": rec_supported,
+            "rec_unsupported": rec_unsupported,
+            "rec_unverified": rec_unverified,
             "comp_non_empty": comp_non_empty,
         }
     finally:

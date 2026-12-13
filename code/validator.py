@@ -92,4 +92,40 @@ def validate_case_output(
     if not isinstance(row.get("rationale"), str) or not row["rationale"].strip():
         errors.append("rationale must be a non-empty string")
 
+    # Proposed comparison checks
+    for comp in row.get("comparisons_json", []):
+        if isinstance(comp, dict) and comp.get("status") == "proposed":
+            est = comp.get("estimated_cost_usd")
+            fits_b = comp.get("fits_budget")
+            if est is not None and (not isinstance(est, (int, float)) or est < 0):
+                errors.append(f"Invalid estimated_cost_usd in proposed comparison: {est}")
+            if fits_b is not None and not isinstance(fits_b, bool):
+                errors.append(f"fits_budget must be boolean: {fits_b}")
+            if isinstance(est, (int, float)) and isinstance(fits_b, bool):
+                unalloc_val = float(row.get("unallocated_budget_usd", 0.0))
+                if fits_b != (float(est) <= unalloc_val):
+                    errors.append(f"fits_budget={fits_b} inconsistent with estimated_cost_usd={est} vs unallocated={unalloc_val}")
+            if comp.get("fits_deadline") is not None and not isinstance(comp["fits_deadline"], bool):
+                errors.append(f"fits_deadline must be boolean: {comp['fits_deadline']}")
+
+    # Creative recommendation timestamp & ad_variant_id checks
+    known_ads = {a.get("ad_id") for a in evidence.get("ads", [])}
+    valid_ts: set[str] = set()
+    for vs in evidence.get("video_segment_metrics", []):
+        s_ms, e_ms = vs.get("segment_start_ms"), vs.get("segment_end_ms")
+        if s_ms is not None and e_ms is not None:
+            s_m, s_s = divmod(int(s_ms) // 1000, 60)
+            e_m, e_s = divmod(int(e_ms) // 1000, 60)
+            valid_ts.add(f"{s_m:02d}:{s_s:02d}–{e_m:02d}:{e_s:02d}")
+            valid_ts.add(f"{s_m:02d}:{s_s:02d}-{e_m:02d}:{e_s:02d}")
+
+    for rec in row.get("creative_recommendations_json", []):
+        if isinstance(rec, dict):
+            ad_ref = rec.get("ad_variant_id")
+            if ad_ref is not None and ad_ref not in known_ads:
+                errors.append(f"Creative rec references unknown ad_variant_id: {ad_ref}")
+            ts = rec.get("reference") or rec.get("timestamp_range") or rec.get("timestamp")
+            if isinstance(ts, str) and ":" in ts and valid_ts and ts not in valid_ts:
+                errors.append(f"Creative rec timestamp '{ts}' not found in video_segment_metrics")
+
     return errors

@@ -46,7 +46,16 @@ def _write_usage_report(tracker: UsageTracker, num_requests: int, path: str) -> 
         f"- **Estimated cost per request (USD):** {avg_cost}",
         f"- **Fallback cases:** {s.get('fallback_count', 0)}",
         "",
+        "## Breakdown by Call Type",
+        "",
+        "| call_type | calls | input_tokens | output_tokens | total_tokens | estimated_cost_usd |",
+        "| --- | --- | --- | --- | --- | --- |",
     ]
+    for ctype, stats in s.get("by_type", {}).items():
+        lines.append(
+            f"| {ctype} | {stats['num_calls']} | {stats['input_tokens']} | {stats['output_tokens']} | {stats['total_tokens']} | {stats['estimated_cost_usd']} |"
+        )
+    lines.append("")
     if s["num_calls"] == 0:
         lines.append("> Note: No LLM API key/SDK was configured; deterministic fallback was used.")
     with open(path, "w", encoding="utf-8", newline="\n") as f:
@@ -63,6 +72,7 @@ def run_pipeline(
     tracker = UsageTracker()
     all_errors: list[tuple[str, list[str]]] = []
     serialized_rows: list[dict[str, Any]] = []
+    trace_records: list[dict[str, Any]] = []
 
     try:
         requests = loader.load_requests(requests_file)
@@ -75,12 +85,44 @@ def run_pipeline(
                 ev = loader.get_case_evidence(req)
                 mets = compute_case_metrics(ev)
                 plan = plan_budget_allocation(req, mets)
-                ce = build_creative_evidence(ev, dataset_dir="dataset")
+                ce = build_creative_evidence(ev, dataset_dir="dataset", metrics=mets, tracker=tracker)
                 row = run_agent_case(ev, mets, plan, ce, tracker=tracker)
                 errs = validate_case_output(row, req, ev)
                 if errs:
                     all_errors.append((cid, errs))
                 serialized_rows.append(_serialize_row(row))
+                trace_records.append(
+                    {
+                        "case_id": cid,
+                        "as_of": req.get("as_of"),
+                        "objective": req.get("objective"),
+                        "retrieved_evidence_refs": [r.get("source_id") for r in row.get("evidence_refs_json", [])],
+                        "metric_statuses": [
+                            {
+                                "ad_variant_id": m["ad_variant_id"],
+                                "scope_id": m["scope_id"],
+                                "primary_status": m["primary"]["status"],
+                                "secondary_status": m["secondary"]["status"],
+                                "meets_limit": m["secondary"]["meets_limit"],
+                            }
+                            for m in mets
+                        ],
+                        "selected_candidates": [
+                            {"ad_variant_id": s["ad_variant_id"], "scope_id": s["scope_id"]}
+                            for s in plan.get("selected_candidates", [])
+                        ],
+                        "excluded_candidates": plan.get("excluded_candidates", []),
+                        "creative_inspection_status": [
+                            {"ad_variant_id": a["ad_variant_id"], "visual_status": a.get("visual_status")}
+                            for a in ce.get("ads", [])
+                        ],
+                        "allocations": row["allocations_json"],
+                        "unallocated_budget_usd": row["unallocated_budget_usd"],
+                        "creative_recommendations_json": row["creative_recommendations_json"],
+                        "comparisons_json": row["comparisons_json"],
+                        "validation_errors": errs,
+                    }
+                )
             except Exception as exc:
                 all_errors.append((cid, [f"Unhandled error: {exc}"]))
                 serialized_rows.append(
@@ -104,6 +146,11 @@ def run_pipeline(
             writer.writerows(serialized_rows)
 
         _write_usage_report(tracker, len(serialized_rows), os.path.join("code", "evaluation", "usage_report.md"))
+        trace_path = os.path.join("code", "evaluation", "scored_agent_traces.jsonl")
+        os.makedirs(os.path.dirname(trace_path), exist_ok=True)
+        with open(trace_path, "w", encoding="utf-8", newline="\n") as tf:
+            for tr in trace_records:
+                tf.write(json.dumps(tr, ensure_ascii=False) + "\n")
         return len(serialized_rows), all_errors
     finally:
         loader.close()
