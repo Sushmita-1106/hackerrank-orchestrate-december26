@@ -27,7 +27,12 @@ def _write_usage_report(tracker: UsageTracker, num_requests: int, path: str) -> 
     os.makedirs(os.path.dirname(path), exist_ok=True)
     s = tracker.summary()
     avg_tok = round(s["total_tokens"] / num_requests, 2) if num_requests else 0.0
-    avg_cost = round(s["estimated_cost_usd"] / num_requests, 6) if num_requests else 0.0
+    if isinstance(s["estimated_cost_usd"], (int, float)) and num_requests:
+        avg_cost = f"${round(s['estimated_cost_usd'] / num_requests, 6)}"
+        tot_cost = f"${s['estimated_cost_usd']}"
+    else:
+        avg_cost = str(s["estimated_cost_usd"])
+        tot_cost = str(s["estimated_cost_usd"])
     lines = [
         "# Token Usage and Cost Report",
         "",
@@ -37,8 +42,9 @@ def _write_usage_report(tracker: UsageTracker, num_requests: int, path: str) -> 
         f"- **Output tokens:** {s['output_tokens']}",
         f"- **Total tokens:** {s['total_tokens']}",
         f"- **Average tokens per request:** {avg_tok}",
-        f"- **Estimated total cost (USD):** ${s['estimated_cost_usd']}",
-        f"- **Estimated cost per request (USD):** ${avg_cost}",
+        f"- **Estimated total cost (USD):** {tot_cost}",
+        f"- **Estimated cost per request (USD):** {avg_cost}",
+        f"- **Fallback cases:** {s.get('fallback_count', 0)}",
         "",
     ]
     if s["num_calls"] == 0:
